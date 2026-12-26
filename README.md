@@ -46,7 +46,7 @@ SoftLimiter = false
 | 选项 | 说明 |
 | --- | --- |
 | `Enabled` | 是否启用 ASIO 输出 |
-| `Driver` | ASIO 驱动注册名称，不是 Windows 设备名称 |
+| `Driver` | ASIO 驱动注册名称 |
 | `BufferSamples` | `0` 自动跟随驱动首选值，也可以填写驱动支持的缓冲大小 |
 | `LeftChannel` / `RightChannel` | 输出通道编号，从 0 开始，必须不同 |
 | `Diagnostics` | 写入统计文件并增加诊断日志，平时建议关闭 |
@@ -58,8 +58,6 @@ SoftLimiter = false
 采样率固定为 48 kHz。游戏运行中如果驱动请求重置、修改缓冲或发生短暂回调中断，插件会自动重新建立 ASIO 输出。恢复失败时会停止输出并提示原因。
 
 ## 日志与排查
-
-正常运行只记录启动信息和错误，不会持续刷屏。
 
 - 日志文件：`MelonLoader/Latest.log`
 - 统计文件：`UserData/SinmaiAsio.stats.json`
@@ -76,9 +74,9 @@ SoftLimiter = false
 .\tools\save-capture.ps1 -GameRoot "D:\Games\Sinmai\Package"
 ```
 
-录音会保存到游戏目录的 `UserData/`。录音可能包含游戏音乐，只用于本机排查，不要上传到公开渠道。
+录音会保存到游戏目录的 `UserData/`。录音可能包含游戏音乐，只用于本机排查，别上传到公开渠道。
 
-遇到配置错误时，请把终端提示和 `MelonLoader/Latest.log` 一起保留。报告问题时请提供游戏版本、插件版本、声卡驱动、Buffer Size 和相关日志，不要提交游戏 DLL 或音频资源。
+遇到配置错误时，请把终端提示和 `MelonLoader/Latest.log` 一起保留。报告问题时请提供游戏版本、插件版本、声卡驱动、Buffer Size 和相关日志，别提交游戏 DLL 或音频资源。
 
 ## 卸载
 
