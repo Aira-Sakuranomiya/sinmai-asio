@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-param([string]$Version='0.2.1',[string]$TestedGameRoot)
+param([string]$Version='0.3.0',[string]$TestedGameRoot)
 $ErrorActionPreference='Stop'
 if($Version -notmatch '^[A-Za-z0-9._-]+$'){throw 'Invalid version label'}
 $root=$PSScriptRoot
@@ -17,7 +17,7 @@ if($TestedGameRoot){
     $binaries['Mods\SinmaiAsio.dll']=Join-Path $TestedGameRoot 'Mods\SinmaiAsio.dll'
     $binaries['UserLibs\SinmaiAsio\SinmaiAsio.Native.dll']=Join-Path $TestedGameRoot 'UserLibs\SinmaiAsio\SinmaiAsio.Native.dll'
 }
-$manifest=@{nativeAbi=7;provenance=$(if($TestedGameRoot){'Installed DLL pair; playback and build validation scope is documented in docs/validation.md'}else{'Local build output'});files=@{}}
+$manifest=@{version=$Version;nativeAbi=8;buildTimeUtc=[DateTime]::UtcNow.ToString('o');provenance=$(if($TestedGameRoot){'Installed DLL pair; playback and build validation scope is documented in docs/validation.md'}else{'Local build output'});files=@{}}
 foreach($name in $binaries.Keys){
     $destination=Join-Path $folder ('build\'+$name)
     New-Item -ItemType Directory -Path (Split-Path $destination) -Force | Out-Null

@@ -10,7 +10,7 @@ function Percentile($histogram,[double]$fraction) {
 }
 [pscustomobject]@{
     BufferSamples=$s.bufferSamples;ConfiguredServerFrequency=$s.configuredServerFrequency;DiagnosticFrequencyOverride=$s.serverFrequencyOverride
-    Mode=$s.source;State=$s.state;Fault=$s.fault;ElapsedSeconds=$s.elapsedSeconds
+    Mode=$s.source;State=$s.state;StateName=$s.stateName;Fault=$s.fault;ElapsedSeconds=$s.elapsedSeconds
     AcceptedCriFrames=$s.criFrames;RenderedFrames=$s.renderFrames;AudibleFrames=$s.nonzeroFrames
     AsioFrames=$s.frames;MissingFramesIncludingWarmup=$s.missingSamplesIncludingWarmup
     MissingAfterWarmup=$s.missingAfterWarmup;NonzeroOutputFrames=$s.outputNonzeroFrames
@@ -30,5 +30,6 @@ function Percentile($histogram,[double]$fraction) {
     PositionBackwardSteps=$s.positionBackwardSteps;PositionRepeatedSteps=$s.positionRepeatedSteps;PositionShortSteps=$s.positionShortSteps
     DriverResyncRequests=$s.resyncRequests;DriverResetRequests=$s.resetRequests
     DriverBufferChangeRequests=$s.bufferChangeRequests;DriverLatencyChangeRequests=$s.latencyChangeRequests
+    RecoveryCount=$s.recoveryCount;RecoveryFailures=$s.recoveryFailures;RecoveryDurationUs=$s.recoveryDurationUs;RecoveryReason=$s.recoveryReason;RecoveryReasonName=$s.recoveryReasonName;RecoveryState=$s.recoveryState
     Note='Histogram is software render-to-ASIO-copy only; not physical output latency.'
 } | Format-List

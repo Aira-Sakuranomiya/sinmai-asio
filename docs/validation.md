@@ -115,8 +115,8 @@ waiting and driver latency must stay labeled separately from physical/acoustic l
 
 ## 0.2.0 optional limiter follow-up
 
-- Full build and existing offline tests passed with ABI 7 (Options 284, Stats 1392). New checks cover disabled processing preserving over-range finite samples, retained metering/sanitation, default-off generated/omitted configuration, explicit enable parsing, native invalid-flag rejection and managed field offset 280. Enabled limiter behavior remains covered by the existing tests.
-- Runtime game files/config were not replaced and no playback test was run for this follow-up. Version remains 0.2.0; its release package is regenerated with the matched ABI 7 DLL pair.
+- Historical ABI 7 validation covered Options 284 and Stats 1392. ABI 8 preserves the Options layout and appends recovery counters to Stats. The limiter, metering, configuration and managed field checks remain applicable.
+- Runtime game files/config were not replaced for the historical ABI 7 follow-up. The current 0.3.0 package uses the matched ABI 8 DLL pair.
 
 ## 0.2.0 configuration completion follow-up
 
@@ -146,4 +146,11 @@ waiting and driver latency must stay labeled separately from physical/acoustic l
 
 - Replaced the main game assembly whole-file hash requirement with pre-hook validation of the used managed audio contract. The managed CRI bridge remains pinned to E032F8A6777AB5C6EBC4FFAFD0DAD2A6C5C808FC00DB3A5F717CBBAA0D80DA3E, and native CRI SHA256/signature/layout checks are unchanged. This permits localization-only changes without implying support for unrelated game/CRI versions.
 - Managed build and regression tests passed. Tests accept matching interfaces from distinct assembly identities and reject missing methods/types, wrong parameters/returns, instance methods/fields, wrong counter types and ambiguous overloads. A separate .NET Framework test process also accepted the actual installed localized Assembly-CSharp (SHA256 3152E43317140902618D45674D465F9D1B03B7D714CD7F8512D1EE3A611847A4) and managed CRI bridge; no game methods or native audio were executed.
-- Plugin early initialization now selects UTF-8 for both Console.OutputEncoding and the Windows console output code page before emitting plugin messages. Live Unity Mono startup and visual Chinese-console verification remain pending. No installed game DLLs/configuration were modified, and no game launch was performed. Native code and ABI 7 are unchanged; existing native build/test results still apply.
+- Plugin early initialization now selects UTF-8 for both Console.OutputEncoding and the Windows console output code page before emitting plugin messages. Live Unity Mono startup and visual Chinese-console verification remain pending. No installed game DLLs/configuration were modified, and no game launch was performed. Native code and ABI 8 are included in the current build; existing native build results still apply.
+
+
+## ASIO automatic recovery
+
+- Native full build and all existing audio, profile, configuration and managed compatibility tests passed after adding the recovery control path and ABI 8 recovery counters.
+- ASIO reset, buffer-size change, resynchronization, latency-change and callback-stall notifications now request recovery instead of immediately latching a terminal fault. The control thread quiesces callbacks and the CRI producer, disposes and recreates ASIO buffers, re-reads the driver preferred size, restarts the render worker and ASIO stream, and keeps CRI hooks installed.
+- Unsupported sample rates/formats, backend conflicts, unsafe callback teardown and failed device reinitialization still stop output. Live driver reset and buffer-panel changes have not yet been exercised in-game, so continuity across a real Yamaha driver reset remains to be verified.

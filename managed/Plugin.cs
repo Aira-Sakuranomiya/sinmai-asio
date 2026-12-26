@@ -9,10 +9,11 @@ using System.Threading;
 using HarmonyLib;
 using MelonLoader;
 using UnityEngine;
-[assembly:MelonInfo(typeof(SinmaiAsio.Plugin),"Sinmai ASIO","0.2.1","Aira-Sakuranomiya")]
+[assembly:MelonInfo(typeof(SinmaiAsio.Plugin),"Sinmai ASIO","0.3.0","Aira-Sakuranomiya")]
 [assembly:MelonGame("sega-interactive","Sinmai")]
 namespace SinmaiAsio {
     public sealed class Plugin:MelonMod {
+        internal const string PluginVersion="0.3.0";
         static Settings settings;
         static bool enabled,prepared,installed,started,failed,finalizing,nativeAttempted;
         static uint source;
@@ -26,6 +27,7 @@ namespace SinmaiAsio {
         static bool captureEnabled;
         static int captureBusy;
         static string captureNotice,latestStatistics;
+        static uint lastRecoveryState;
         public override void OnEarlyInitializeMelon() {
             // MelonLoader writes UTF-8; keep the console decoder and managed writer aligned.
             try {Console.OutputEncoding=new UTF8Encoding(false);Native.SetConsoleOutputCP(65001);}
@@ -113,7 +115,7 @@ namespace SinmaiAsio {
         }
         static void AfterInitialize() {
             if(!enabled||failed||started)return;
-            try {Native.Check(Native.SaAfterCriInitialize());Native.Check(Native.SaStart());started=true;nextSnapshot=DateTime.UtcNow;MelonLogger.Msg("[SinmaiAsio] ASIO started: "+settings.Driver+", 48000 Hz, "+bufferSamples+" samples");}
+            try {Native.Check(Native.SaAfterCriInitialize());Native.Check(Native.SaStart());started=true;nextSnapshot=DateTime.UtcNow;MelonLogger.Msg("[SinmaiAsio] v"+PluginVersion+" ASIO started: "+settings.Driver+", 48000 Hz, "+bufferSamples+" samples, ABI "+Native.Abi);}
             catch(Exception ex){Failure(ex);}
         }
         static void BeforeFinalize() {
@@ -164,16 +166,22 @@ namespace SinmaiAsio {
                 var s=Stats.Create();Native.Check(Native.SaGetStats(ref s));
                 if(s.Fault!=0&&!failed)Failure(new InvalidOperationException(FaultReason(s.Fault)));
                 if(settings.Diagnostics) {
-                    string json="{\"schema\":1,\"source\":"+source+",\"state\":"+s.State+",\"fault\":"+s.Fault+",\"callbacks\":"+s.Callbacks+",\"frames\":"+s.Frames+",\"missingSamplesIncludingWarmup\":"+s.Missing+",\"criCalls\":"+s.CriCalls+",\"criFrames\":"+s.CriFrames+",\"nonzeroFrames\":"+s.Nonzero+",\"queue\":"+s.Queued+",\"peakQueue\":"+s.PeakQueue+",\"criThread\":"+s.CriThread+",\"asioThread\":"+s.AsioThread+",\"threadChanges\":"+s.ThreadChanges+",\"channels\":"+s.Channels+",\"minBlock\":"+s.MinimumBlock+",\"maxBlock\":"+s.MaximumBlock+",\"elapsedSeconds\":"+Number(s.ElapsedSeconds)+",\"reportedOutputMs\":"+Number(s.ReportedOutputMs)+",\"maxCallbackUs\":"+Number(s.MaxCallbackUs)+",\"waitHistogram250us\":["+string.Join(",",s.WaitHistogram)+"],\"criGapHistogram250us\":["+string.Join(",",s.GapHistogram)+"]}";
+                    string json="{\"schema\":1,\"source\":"+source+",\"state\":"+s.State+",\"stateName\":\""+Native.StateName(s.State)+"\",\"fault\":"+s.Fault+",\"callbacks\":"+s.Callbacks+",\"frames\":"+s.Frames+",\"missingSamplesIncludingWarmup\":"+s.Missing+",\"criCalls\":"+s.CriCalls+",\"criFrames\":"+s.CriFrames+",\"nonzeroFrames\":"+s.Nonzero+",\"queue\":"+s.Queued+",\"peakQueue\":"+s.PeakQueue+",\"criThread\":"+s.CriThread+",\"asioThread\":"+s.AsioThread+",\"threadChanges\":"+s.ThreadChanges+",\"channels\":"+s.Channels+",\"minBlock\":"+s.MinimumBlock+",\"maxBlock\":"+s.MaximumBlock+",\"elapsedSeconds\":"+Number(s.ElapsedSeconds)+",\"reportedOutputMs\":"+Number(s.ReportedOutputMs)+",\"maxCallbackUs\":"+Number(s.MaxCallbackUs)+",\"waitHistogram250us\":["+string.Join(",",s.WaitHistogram)+"],\"criGapHistogram250us\":["+string.Join(",",s.GapHistogram)+"]}";
                     json=json.Substring(0,json.Length-1)+",\"renderCalls\":"+s.RenderCalls+",\"renderFrames\":"+s.RenderFrames+"}";
                     json=json.Substring(0,json.Length-1)+",\"nativeAbi\":"+Native.Abi+",\"missingAfterWarmup\":"+s.MissingAfterWarmup+",\"outputNonzeroFrames\":"+s.OutputNonzero+",\"maximumRenderLockUs\":"+Number(s.MaximumRenderLockUs)+",\"maximumRenderWorkUs\":"+Number(s.MaximumRenderWorkUs)+"}";
                     json=json.Substring(0,json.Length-1)+",\"inputPeak\":"+Number(s.InputPeak)+",\"overRangeFrames\":"+s.OverRangeFrames+",\"limitedFrames\":"+s.LimitedFrames+",\"invalidSamples\":"+s.InvalidSamples+"}";
                     json=json.Substring(0,json.Length-1)+",\"callbackMaxGapUs\":"+Number(s.CallbackMaxGapUs)+",\"callbackMaxGapExcessUs\":"+Number(s.CallbackMaxGapExcessUs)+",\"callbackGapCount\":"+s.CallbackGapCount+",\"callbackGapsOver150Percent\":"+s.CallbackGapsOver150Percent+",\"callbackGapsOver200Percent\":"+s.CallbackGapsOver200Percent+"}";
                     json=json.Substring(0,json.Length-1)+",\"timeInfoCallbacks\":"+s.TimeInfoCallbacks+",\"legacyCallbacks\":"+s.LegacyCallbacks+",\"validPositionCallbacks\":"+s.ValidPositionCallbacks+",\"unavailablePositionCallbacks\":"+s.UnavailablePositionCallbacks+",\"positionDiscontinuities\":"+s.PositionDiscontinuities+",\"positionForwardGapSamples\":"+s.PositionForwardGapSamples+",\"positionBackwardSteps\":"+s.PositionBackwardSteps+",\"positionRepeatedSteps\":"+s.PositionRepeatedSteps+",\"positionShortSteps\":"+s.PositionShortSteps+"}";
-                    json=json.Substring(0,json.Length-1)+",\"resyncRequests\":"+s.ResyncRequests+",\"resetRequests\":"+s.ResetRequests+",\"bufferChangeRequests\":"+s.BufferChangeRequests+",\"latencyChangeRequests\":"+s.LatencyChangeRequests+"}";
+                    json=json.Substring(0,json.Length-1)+",\"resyncRequests\":"+s.ResyncRequests+",\"resetRequests\":"+s.ResetRequests+",\"bufferChangeRequests\":"+s.BufferChangeRequests+",\"latencyChangeRequests\":"+s.LatencyChangeRequests+",\"recoveryCount\":"+s.RecoveryCount+",\"recoveryFailures\":"+s.RecoveryFailures+",\"recoveryDurationUs\":"+s.RecoveryDurationUs+",\"recoveryReason\":"+s.RecoveryReason+",\"recoveryReasonName\":\""+RecoveryReason(s.RecoveryReason)+"\",\"recoveryState\":"+s.RecoveryState+"}";
                     json=json.Substring(0,json.Length-1)+",\"bufferSamples\":"+bufferSamples+",\"configuredServerFrequency\":"+Number(Configuration.ProcessingFrequency(bufferSamples,serverFrequencyOverride))+",\"serverFrequencyOverride\":"+Number(serverFrequencyOverride)+"}";
                     Interlocked.Exchange(ref latestStatistics,json);
                     Directory.CreateDirectory(Path.GetDirectoryName(statisticsPath));File.WriteAllText(statisticsPath,json);
+                    if(s.RecoveryState!=lastRecoveryState) {
+                        lastRecoveryState=s.RecoveryState;
+                        if(s.RecoveryState==1)MelonLogger.Warning("[SinmaiAsio] 正在恢复 ASIO 音频 / Recovering ASIO audio");
+                        else if(s.RecoveryState==2)MelonLogger.Error("[SinmaiAsio] ASIO 自动恢复失败 / ASIO automatic recovery failed");
+                        else if(s.RecoveryCount>0)MelonLogger.Msg("[SinmaiAsio] ASIO 已恢复 / ASIO audio recovered, reason="+RecoveryReason(s.RecoveryReason)+", count="+s.RecoveryCount+", durationUs="+s.RecoveryDurationUs);
+                    }
                     MelonLogger.Msg("[SinmaiAsio] source="+source+" state="+s.State+" fault="+s.Fault+" cri="+s.CriFrames+" audible="+s.Nonzero+" callbacks="+s.Callbacks+" missing="+s.Missing+" queue="+s.Queued+" peak="+s.PeakQueue);
                 }
                 if(captureEnabled&&started&&!failed&&Volatile.Read(ref captureBusy)==0) {
@@ -187,10 +195,23 @@ namespace SinmaiAsio {
         static void Diagnostic(string message){if(settings!=null&&settings.Diagnostics)MelonLogger.Msg("[SinmaiAsio] "+message);}
         static string FaultReason(uint code){
             switch(code){
-                case 2:return "声卡驱动请求重置，请重启游戏。 / Driver reset requested; restart the game.";
+                case 2:return "ASIO 自动恢复失败，请检查设备后重启游戏。 / ASIO automatic recovery failed; check the device and restart the game.";
                 case 3:return "采样率发生变化，请恢复 48000 Hz 后重启。 / Sample rate changed; restore 48000 Hz and restart.";
                 case 8:return "声卡回调中断，请检查连接后重启。 / Audio callbacks stalled; check the connection and restart.";
                 default:return "Native audio fault="+code;
+            }
+        }
+        static string RecoveryReason(uint code){
+            switch(code){
+                case 2:return "driver reset / 驱动重置";
+                case 3:return "sample-rate change / 采样率变化";
+                case 4:return "buffer-size change / 缓冲大小变化";
+                case 5:return "resynchronization / 重同步";
+                case 6:return "latency change / 延迟变化";
+                case 7:return "CRI producer conflict / CRI 生产线程冲突";
+                case 8:return "callback stall / ASIO 回调中断";
+                case 9:return "render rack change / CRI 渲染对象变化";
+                default:return "unknown / 未知";
             }
         }
         public override void OnGUI() {if(problem.Length>0)GUI.Box(new Rect(20,20,1000,160),problem);}

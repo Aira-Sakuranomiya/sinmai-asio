@@ -8,8 +8,8 @@ static class ConfigurationTests {
     static int Main(string[] args){
         CompatibilityTests.Run();
         if(args.Length==1)CompatibilityTests.CheckInstalled(args[0]);
-        Check(Native.Abi==7,"Unexpected native ABI");
-        Check(Marshal.SizeOf(typeof(Options))==284&&Marshal.SizeOf(typeof(Stats))==1392,"Native ABI struct size mismatch");
+        Check(Native.Abi==8,"Unexpected native ABI");
+        Check(Marshal.SizeOf(typeof(Options))==284&&Marshal.SizeOf(typeof(Stats))==1424,"Native ABI struct size mismatch");
         Check(Marshal.OffsetOf(typeof(Stats),"InputPeak").ToInt64()==1216&&Marshal.OffsetOf(typeof(Stats),"InvalidSamples").ToInt64()==1240,"Peak meter field offset mismatch");
         Check(Marshal.OffsetOf(typeof(Stats),"CallbackMaxGapUs").ToInt64()==1248&&Marshal.OffsetOf(typeof(Stats),"LatencyChangeRequests").ToInt64()==1384,"Timing meter field offset mismatch");
         Check(Marshal.OffsetOf(typeof(Options),"SoftLimiter").ToInt64()==280,"Limiter option offset mismatch");

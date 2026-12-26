@@ -1,7 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include <stdint.h>
-constexpr uint32_t SA_ABI_VERSION=7;
+constexpr uint32_t SA_ABI_VERSION=8;
+enum SaState : uint32_t { SA_CREATED=0, SA_PREPARED=1, SA_RUNNING=2, SA_STOPPED=3, SA_FAILED=4 };
+enum SaRecoveryReason : uint32_t {
+    SA_RECOVERY_NONE=0,
+    SA_RECOVERY_DRIVER_RESET=2,
+    SA_RECOVERY_SAMPLE_RATE=3,
+    SA_RECOVERY_BUFFER_CHANGE=4,
+    SA_RECOVERY_RESYNC=5,
+    SA_RECOVERY_LATENCY_CHANGE=6,
+    SA_RECOVERY_PRODUCER_CONFLICT=7,
+    SA_RECOVERY_CALLBACK_STALL=8,
+    SA_RECOVERY_RENDER_RACK=9
+};
 #ifdef SA_EXPORTS
 #define SA_API extern "C" __declspec(dllexport)
 #else
@@ -27,10 +39,12 @@ struct SaStats {
     uint64_t timeInfoCallbacks,legacyCallbacks,validPositionCallbacks,unavailablePositionCallbacks;
     uint64_t positionDiscontinuities,positionForwardGapSamples,positionBackwardSteps,positionRepeatedSteps,positionShortSteps;
     uint64_t resyncRequests,resetRequests,bufferChangeRequests,latencyChangeRequests;
+    uint64_t recoveryCount,recoveryFailures,recoveryDurationUs;
+    uint32_t recoveryReason,recoveryState;
 };
 static_assert(sizeof(void*)==8,"Only Windows x64 is supported");
 static_assert(sizeof(SaOptions)==284,"Options layout changed; update the ABI and managed binding");
-static_assert(sizeof(SaStats)==1392,"Stats layout changed; update the ABI and managed binding");
+static_assert(sizeof(SaStats)==1424,"Stats layout changed; update the ABI and managed binding");
 SA_API int SaGetAbiVersion() noexcept;
 // frames: 0 selects driver preferred size; successful initialization returns the selected size.
 SA_API int SaInitialize(SaOptions* options) noexcept;

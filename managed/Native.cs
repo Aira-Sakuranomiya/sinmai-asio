@@ -27,10 +27,12 @@ namespace SinmaiAsio {
         public ulong TimeInfoCallbacks,LegacyCallbacks,ValidPositionCallbacks,UnavailablePositionCallbacks;
         public ulong PositionDiscontinuities,PositionForwardGapSamples,PositionBackwardSteps,PositionRepeatedSteps,PositionShortSteps;
         public ulong ResyncRequests,ResetRequests,BufferChangeRequests,LatencyChangeRequests;
+        public ulong RecoveryCount,RecoveryFailures,RecoveryDurationUs;
+        public uint RecoveryReason,RecoveryState;
         public static Stats Create() {return new Stats {Size=(uint)Marshal.SizeOf(typeof(Stats)),Abi=Native.Abi,WaitHistogram=new ulong[64],GapHistogram=new ulong[64]};}
     }
     internal static class Native {
-        internal const uint Abi=7;
+        internal const uint Abi=8;
         [DllImport("kernel32.dll",SetLastError=true)] internal static extern bool SetConsoleOutputCP(uint codePage);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate int Simple();
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate int Initialize(ref Options options);
@@ -62,5 +64,6 @@ namespace SinmaiAsio {
             SaGetStats=Export<GetStats>(module,"SaGetStats");SaGetError=Export<Text>(module,"SaGetError");SaGetDriverInfo=Export<Text>(module,"SaGetDriverInfo");
         }
         internal static void Check(int result) {if(result==0)return;var text=new StringBuilder(2048);SaGetError(text,2048);throw new InvalidOperationException(text.ToString());}
+        internal static string StateName(uint state) {switch(state){case 0:return "created";case 1:return "prepared";case 2:return "running";case 3:return "stopped";case 4:return "failed";default:return "unknown";}}
     }
 }

@@ -29,6 +29,7 @@ constexpr uint32_t ABI=SA_ABI_VERSION;
 constexpr char CriHash[]="1F6555296765D4B7D8AB1BCD5C8D44F515764933B6149D42330A44A872C402C3";
 struct Engine {
     SaOptions options{};
+    unsigned requestedFrames=0;
     sa::Ring ring;
     sa::OutputCapture capture;
     std::mutex captureMutex;
@@ -37,6 +38,7 @@ struct Engine {
     std::string error,driverInfo;
     std::atomic<unsigned> state{0},fault{0},inflight{0};
     std::atomic_flag producerActive=ATOMIC_FLAG_INIT;
+    std::atomic<unsigned> producerInFlight{0};
     std::atomic<uint64_t> callbacks{0},frames{0},missing{0},criCalls{0},criFrames{0},nonzero{0},threadChanges{0};
     std::atomic<uint64_t> renderCalls{0},renderFrames{0};
     std::atomic<uint64_t> missingAfterWarmup{0},outputNonzero{0};
@@ -54,6 +56,11 @@ struct Engine {
     std::atomic<int64_t> maximumRenderLock{0},maximumRenderWork{0};
     std::array<std::atomic<uint64_t>,64> wait{},gap{};
     std::atomic<bool> accepting{false},quit{false};
+    std::atomic<bool> recovering{false},recoveryRequested{false};
+    std::atomic<unsigned> recoveryCount{0},recoveryFailures{0},recoveryReason{0};
+    std::atomic<int64_t> recoveryDuration{0};
+    int64_t recoveryWindowStart=0;
+    unsigned recoveryWindowCount=0;
     HANDLE worker=nullptr,command=nullptr,done=nullptr;
     std::atomic<int> operation{0},result{0};
     DWORD ownerThread=0;
@@ -86,6 +93,7 @@ int64_t ticks() noexcept {LARGE_INTEGER x;QueryPerformanceCounter(&x);return x.Q
 template<class T> void maximum(std::atomic<T>& a,T x) noexcept {auto v=a.load();while(v<x&&!a.compare_exchange_weak(v,x)) {}}
 template<class T> void minimum(std::atomic<T>& a,T x) noexcept {auto v=a.load();while(v>x&&!a.compare_exchange_weak(v,x)) {}}
 void fail(unsigned code) noexcept { unsigned zero=0;e.fault.compare_exchange_strong(zero,code);e.accepting=false; }
+void request_recovery(unsigned reason=1) noexcept {if(!e.recoveryRequested.exchange(true))e.recoveryReason=reason;}
 unsigned bucket(int64_t t) noexcept {return unsigned(std::min<int64_t>(63,std::max<int64_t>(0,t)*4000/e.frequency));}
 void check(ASIOError r,const char* what) {if(r!=ASE_OK && r!=ASE_SUCCESS)throw std::runtime_error(std::string(what)+" ASIO="+std::to_string(r));}
 void set_error(const std::string& s) {std::lock_guard<std::mutex> guard(e.messageMutex);e.error=s;}
@@ -167,7 +175,7 @@ void process(long index,ASIOBool,const ASIOTime* time) noexcept {
 }
 void process_legacy(long index,ASIOBool direct) noexcept {process(index,direct,nullptr);}
 ASIOTime* process_time(ASIOTime* time,long index,ASIOBool direct) noexcept {process(index,direct,time);return time;}
-void rate_changed(ASIOSampleRate rate) noexcept {if(rate!=48000.0)fail(3);}
+void rate_changed(ASIOSampleRate rate) noexcept {if(rate!=48000.0)request_recovery(3);}
 long asio_message(long selector,long value,void*,double*) noexcept {
     if(selector==kAsioSelectorSupported) return value==kAsioEngineVersion||value==kAsioResetRequest||value==kAsioBufferSizeChange||value==kAsioResyncRequest||value==kAsioLatenciesChanged||value==kAsioSupportsTimeInfo;
     if(selector==kAsioEngineVersion)return 2;
@@ -176,7 +184,7 @@ long asio_message(long selector,long value,void*,double*) noexcept {
     if(selector==kAsioResetRequest)++e.resetRequests;
     if(selector==kAsioBufferSizeChange)++e.bufferChangeRequests;
     if(selector==kAsioLatenciesChanged)++e.latencyChangeRequests;
-    if(selector==kAsioResetRequest||selector==kAsioBufferSizeChange||selector==kAsioResyncRequest||selector==kAsioLatenciesChanged){fail(2);return 1;}
+    if(selector==kAsioResetRequest||selector==kAsioBufferSizeChange||selector==kAsioResyncRequest||selector==kAsioLatenciesChanged){request_recovery(selector==kAsioResetRequest?2:selector==kAsioBufferSizeChange?4:selector==kAsioResyncRequest?5:6);return 1;}
     return 0;
 }
 bool buffer_allowed(long n,long low,long high,long granularity) {
@@ -206,7 +214,7 @@ void initialize_driver() {
     report<<"driver outputs="<<outputs<<" inputs="<<inputs<<" buffer min="<<low<<" max="<<high<<" preferred="<<preferred<<" granularity="<<granularity;
     {std::lock_guard<std::mutex> guard(e.messageMutex);e.driverInfo=report.str();}
     if(e.options.left>=unsigned(outputs)||e.options.right>=unsigned(outputs)||e.options.left==e.options.right)throw std::runtime_error("Output channels are unavailable or identical");
-    const unsigned selected=sa::resolve_buffer(e.options.frames,preferred);
+    const unsigned selected=sa::resolve_buffer(e.recovering?(e.recoveryReason==SA_RECOVERY_BUFFER_CHANGE?0:e.requestedFrames):e.options.frames,preferred);
     if(!selected)throw std::runtime_error("Driver preferred buffer is unsupported; set BufferSamples manually to a supported size: "+report.str());
     if(!buffer_allowed(selected,low,high,granularity))throw std::runtime_error("Requested buffer is not supported: "+report.str());
     e.options.frames=selected;e.ring.reset(selected);
@@ -235,25 +243,67 @@ void stop_driver() {
     while(e.inflight.load(std::memory_order_acquire)&&ticks()<deadline)Sleep(1);
     if(e.inflight)throw std::runtime_error("ASIO callbacks did not stop; buffers retained for safety");
 }
+void start_render_worker(void* rack);
+void stop_render_worker();
+void recover_driver() {
+    e.recovering=true;
+    const auto recoveryStart=ticks();
+    if(!e.recoveryWindowStart||recoveryStart-e.recoveryWindowStart>10*e.frequency) {e.recoveryWindowStart=recoveryStart;e.recoveryWindowCount=0;}
+    if(++e.recoveryWindowCount>3)throw std::runtime_error("ASIO recovery limit reached: more than 3 recoveries in 10 seconds");
+    e.accepting=false;
+    const auto rack=e.renderRack.load();
+    const auto deadline=ticks()+2*e.frequency;
+    while(ticks()<deadline) {
+        if(!e.producerInFlight.load(std::memory_order_acquire)&&!e.inflight.load(std::memory_order_acquire))break;
+        Sleep(1);
+    }
+    if(e.producerInFlight||e.inflight) {
+        throw std::runtime_error("ASIO recovery could not quiesce audio callbacks");
+    }
+    if(e.producerActive.test_and_set(std::memory_order_acquire)) {
+        e.producerActive.clear(std::memory_order_release);
+        throw std::runtime_error("ASIO recovery producer lock remained busy");
+    }
+    struct ProducerLock {~ProducerLock(){e.producerActive.clear(std::memory_order_release);}} lock;
+    stop_render_worker();
+    stop_driver();
+    if(e.buffersCreated){e.driver->disposeBuffers();e.buffersCreated=false;}
+    if(e.driver){e.driver->Release();e.driver=nullptr;}
+    if(e.comOwned){CoUninitialize();e.comOwned=false;}
+    initialize_driver();
+    if(rack) { *reinterpret_cast<uint32_t*>(static_cast<unsigned char*>(rack)+0x80)=e.options.frames; start_render_worker(rack); }
+    e.startTick=ticks();e.lastAsio=e.startTick.load();e.accepting=true;
+    check(e.driver->start(),"restart");e.started=true;e.state=SA_RUNNING;
+    e.recoveryDuration=ticks()-recoveryStart;
+    ++e.recoveryCount;
+    e.recovering=false;
+}
 DWORD WINAPI worker(void*) {
-    try {initialize_driver();e.result=0;e.state=1;}
-    catch(const std::exception& ex){set_error(ex.what());e.result=-1;e.state=4;}
-    catch(...){set_error("Unexpected ASIO initialization exception");e.result=-1;e.state=4;}
+    try {initialize_driver();e.result=0;e.state=SA_PREPARED;}
+    catch(const std::exception& ex){set_error(ex.what());e.result=-1;e.state=SA_FAILED;}
+    catch(...){set_error("Unexpected ASIO initialization exception");e.result=-1;e.state=SA_FAILED;}
     SetEvent(e.done);
     bool finished=false;
     while(!finished) {
         const auto signaled=WaitForSingleObject(e.command,10);
         const auto op=signaled==WAIT_OBJECT_0?e.operation.exchange(0):0;
         try {
-            if(e.started && ticks()-e.lastAsio.load()>e.frequency)fail(8);
-            if(e.fault && e.started){stop_driver();e.state=4;set_error("ASIO stopped: fault="+std::to_string(e.fault.load())+" (2=reset,3=rate change,4=CRI format,5=driver callback,6=CRI thread)");}
+            if(e.started && ticks()-e.lastAsio.load()>e.frequency)request_recovery(8);
+            if(e.recoveryRequested.exchange(false)&&e.started&&!e.fault) {
+                try {recover_driver();}
+                catch(const std::exception& ex) {
+                    e.recovering=false;e.accepting=false;++e.recoveryFailures;fail(2);e.state=SA_FAILED;
+                    set_error(std::string("ASIO automatic recovery failed: ")+ex.what()+" (restart the game)");
+                }
+            }
+            if(e.fault && e.started){stop_driver();e.state=SA_FAILED;set_error("ASIO stopped: fault="+std::to_string(e.fault.load())+" (2=reset,3=rate change,4=CRI format,5=driver callback,6=CRI thread)");}
             if(op==1) {
-                if(e.state!=1)throw std::runtime_error("Driver is not prepared");
-                e.startTick=ticks();e.lastAsio=e.startTick.load();e.accepting=true;check(e.driver->start(),"start");e.started=true;e.state=2;e.result=0;
-            } else if(op==2) {stop_driver();e.state=e.fault?4:3;e.result=0;}
+                if(e.state!=SA_PREPARED)throw std::runtime_error("Driver is not prepared");
+                e.startTick=ticks();e.lastAsio=e.startTick.load();e.accepting=true;check(e.driver->start(),"start");e.started=true;e.state=SA_RUNNING;e.result=0;
+            } else if(op==2) {stop_driver();e.state=e.fault?SA_FAILED:SA_STOPPED;e.result=0;}
             else if(op==3) {stop_driver();finished=true;e.result=0;}
-        } catch(const std::exception& ex) {e.accepting=false;set_error(ex.what());e.result=-1;e.state=4;}
-          catch(...) {e.accepting=false;set_error("Unexpected ASIO control exception");e.result=-1;e.state=4;}
+        } catch(const std::exception& ex) {e.accepting=false;set_error(ex.what());e.result=-1;e.state=SA_FAILED;}
+          catch(...) {e.accepting=false;set_error("Unexpected ASIO control exception");e.result=-1;e.state=SA_FAILED;}
         if(op)SetEvent(e.done);
     }
     // Teardown is on the same COM apartment as creation. Never free buffers during a callback.
@@ -315,7 +365,7 @@ void scheduled_render(void* rack) noexcept {
     // The normal server still handles commands/decoding, but only the ASIO-demand worker may
     // run the main rack's rendering routine. Keeping both clocks active would duplicate audio.
     void* expected=nullptr;
-    if(!e.scheduledRack.compare_exchange_strong(expected,rack)&&expected!=rack)fail(9);
+    if(!e.scheduledRack.compare_exchange_strong(expected,rack)&&expected!=rack)request_recovery(9);
 }
 DWORD WINAPI render_worker(void*) {
     DWORD task=0;HANDLE mmcss=AvSetMmThreadCharacteristicsW(L"Pro Audio",&task);
@@ -375,8 +425,9 @@ void* backend_submit(void* context,unsigned char* packet) noexcept {
     if(!data[0]||!data[1]) {fail(42);return packet;}
     const auto now=ticks();const auto thread=GetCurrentThreadId();
     // CRI may execute serialized server work on different OS threads. Reject overlap, not migration.
-    if(e.producerActive.test_and_set(std::memory_order_acquire)){fail(6);return packet;}
-    struct ProducerScope {~ProducerScope(){e.producerActive.clear(std::memory_order_release);}} scope;
+    if(e.producerActive.test_and_set(std::memory_order_acquire)){request_recovery(7);return packet;}
+    e.producerInFlight.fetch_add(1,std::memory_order_acq_rel);
+    struct ProducerScope {~ProducerScope(){e.producerInFlight.fetch_sub(1,std::memory_order_release);e.producerActive.clear(std::memory_order_release);}} scope;
     auto previous=e.criThread.exchange(thread);if(previous && previous!=thread)++e.threadChanges;
     unsigned n=count;
     if(e.options.source!=3) {
@@ -411,13 +462,13 @@ SA_API int SaGetAbiVersion() noexcept {return ABI;}
 SA_API int SaInitialize(SaOptions* options) noexcept {
     return guarded([&]{
         if(!options||options->size!=sizeof(SaOptions)||options->abi!=ABI)throw std::runtime_error("ABI/options mismatch");
-        if(e.state!=0)throw std::runtime_error("Already initialized; restart required");
+        if(e.state!=SA_CREATED)throw std::runtime_error("Already initialized; restart required");
         if(options->frames&&!sa::supported_buffer(options->frames))throw std::runtime_error("Unsupported buffer size; use 0 for driver preferred size or a documented sample count");
         if(options->source>4||options->softLimiter>1||!options->driver[0]||options->driver[127])throw std::runtime_error("Invalid driver/source/soft limiter option");
-        e.options=*options;e.ownerThread=GetCurrentThreadId();
+        e.options=*options;e.requestedFrames=options->frames;e.ownerThread=GetCurrentThreadId();
         LARGE_INTEGER frequency;QueryPerformanceFrequency(&frequency);e.frequency=frequency.QuadPart;
         for(unsigned i=0;i<48000;++i)e.tone[i]=float(0.01*std::sin(6.283185307179586*i/48000));
-        if(options->source==3){e.options.frames=options->frames?options->frames:128;e.ring.reset(e.options.frames);options->frames=e.options.frames;e.state=1;return;}
+        if(options->source==3){e.options.frames=options->frames?options->frames:128;e.ring.reset(e.options.frames);options->frames=e.options.frames;e.state=SA_PREPARED;return;}
         e.command=CreateEventW(nullptr,FALSE,FALSE,nullptr);e.done=CreateEventW(nullptr,TRUE,FALSE,nullptr);
         if(!e.command||!e.done)throw std::runtime_error("Cannot create control events");
         e.worker=CreateThread(nullptr,0,worker,nullptr,0,nullptr);
@@ -430,28 +481,28 @@ SA_API int SaInitialize(SaOptions* options) noexcept {
 SA_API int SaStart() noexcept {
     if(e.fault){try{set_error("Native pre-start fault="+std::to_string(e.fault.load())+" channels="+std::to_string(e.channels.load()));}catch(...){}return -1;}
     if(e.options.source==0||e.options.source==4) {if(!e.installed)return error("CRI backend has not been installed");}
-    if(e.options.source==3){e.startTick=ticks();e.state=2;return 0;}
+    if(e.options.source==3){e.startTick=ticks();e.state=SA_RUNNING;return 0;}
     return guarded([&]{if(command(1))throw std::runtime_error(e.error);});
 }
 SA_API int SaStop() noexcept {
     return guarded([&]{
         std::lock_guard<std::mutex> captureLock(e.captureMutex);
-        if(e.options.source==3){e.state=3;return;}
-        if(e.worker){if(command(3))throw std::runtime_error(e.error);if(WaitForSingleObject(e.worker,5000)!=WAIT_OBJECT_0)throw std::runtime_error("ASIO worker did not exit");CloseHandle(e.worker);e.worker=nullptr;CloseHandle(e.command);CloseHandle(e.done);e.command=e.done=nullptr;e.state=e.fault?4:3;}
+        if(e.options.source==3){e.state=SA_STOPPED;return;}
+        if(e.worker){if(command(3))throw std::runtime_error(e.error);if(WaitForSingleObject(e.worker,5000)!=WAIT_OBJECT_0)throw std::runtime_error("ASIO worker did not exit");CloseHandle(e.worker);e.worker=nullptr;CloseHandle(e.command);CloseHandle(e.done);e.command=e.done=nullptr;e.state=e.fault?SA_FAILED:SA_STOPPED;}
         stop_render_worker();
     });
 }
 SA_API int SaConfigureCapture(uint32_t seconds) noexcept {
     return guarded([&]{
         std::lock_guard<std::mutex> lock(e.captureMutex);
-        if(e.state!=1||e.started||e.options.source==3||seconds!=30)throw std::runtime_error("Capture must be configured for 30 seconds before playback starts");
+        if(e.state!=SA_PREPARED||e.started||e.options.source==3||seconds!=30)throw std::runtime_error("Capture must be configured for 30 seconds before playback starts");
         e.capture.configure(48000*seconds,e.info[0].type,e.info[1].type);
     });
 }
 SA_API int SaSaveCapture(const wchar_t* path) noexcept {
     return guarded([&]{
         std::lock_guard<std::mutex> lock(e.captureMutex);
-        if(!path||!path[0]||e.state!=2)throw std::runtime_error("Capture save requires a running ASIO stream and a path");
+        if(!path||!path[0]||e.state!=SA_RUNNING)throw std::runtime_error("Capture save requires a running ASIO stream and a path");
         e.capture.request_snapshot();
         const auto deadline=ticks()+e.frequency;
         const sa::CaptureBank* bank=nullptr;
@@ -483,11 +534,12 @@ SA_API int SaGetStats(SaStats* s) noexcept {
     s->timeInfoCallbacks=e.timeInfoCallbacks.load();s->legacyCallbacks=e.legacyCallbacks.load();s->validPositionCallbacks=e.validPositionCallbacks.load();s->unavailablePositionCallbacks=e.unavailablePositionCallbacks.load();
     s->positionDiscontinuities=e.positionDiscontinuities.load();s->positionForwardGapSamples=e.positionForwardGapSamples.load();s->positionBackwardSteps=e.positionBackwardSteps.load();s->positionRepeatedSteps=e.positionRepeatedSteps.load();s->positionShortSteps=e.positionShortSteps.load();
     s->resyncRequests=e.resyncRequests.load();s->resetRequests=e.resetRequests.load();s->bufferChangeRequests=e.bufferChangeRequests.load();s->latencyChangeRequests=e.latencyChangeRequests.load();
+    s->recoveryCount=e.recoveryCount.load();s->recoveryFailures=e.recoveryFailures.load();s->recoveryDurationUs=e.frequency?e.recoveryDuration.load()*1000000/e.frequency:0;s->recoveryReason=e.recoveryReason.load();s->recoveryState=e.recovering?1:(e.recoveryFailures?2:0);
     for(unsigned i=0;i<64;++i){s->waitHistogram[i]=e.wait[i];s->gapHistogram[i]=e.gap[i];}return 0;
 }
 SA_API int SaInstallCri() noexcept {
     return guarded([&]{
-        if(e.state!=1||e.installed)throw std::runtime_error("Install requires prepared state");profile();
+        if(e.state!=SA_PREPARED||e.installed)throw std::runtime_error("Install requires prepared state");profile();
         if(*reinterpret_cast<uint32_t*>(e.cri+0x1602d8))throw std::runtime_error("CRI already initialized; install must precede initialization");
         auto** global=reinterpret_cast<void**>(e.cri+0x187d80);
         e.originalBackend=*global;
